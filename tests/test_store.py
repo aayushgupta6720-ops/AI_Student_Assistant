@@ -173,3 +173,32 @@ def test_without_fts5_search_works_by_meaning_alone(tmp_path, monkeypatch):
 
     assert not s.keyword_search_enabled and s.keyword_search(["MPSH"], [1, 0]) == []
     assert [h.doc_id for h in s.search([1, 0], k=1)] == ["handbook"]
+
+
+def test_a_search_scores_only_the_shared_notes_and_the_searchers_own(store, monkeypatch):
+    scored = []
+    real = VectorStore._matrix
+    monkeypatch.setattr(VectorStore, "_matrix", lambda self, owner: scored.append(owner) or real(self, owner))
+    assert {h.text for h in store.search([1, 0, 0], k=5, owner="alice")} == {"shared note", "alice's lecture"}
+    assert scored == ["", "alice"]  # bob's vectors aren't loaded or scored
+    scored.clear()
+    assert [h.text for h in store.search([1, 0, 0], k=5)] == ["shared note"]
+    assert scored == [""]
+
+
+def test_an_owners_new_upload_is_searchable_straight_away(store):
+    store.search([1, 0, 0], k=5, owner="alice")  # caches alice's vectors
+    store.upsert_doc("notes", ["alice's new notes"], [[0, 1, 0]], owner="alice")
+    assert store.search([0, 1, 0], k=1, owner="alice")[0].text == "alice's new notes"
+    store.delete_owner("alice")
+    assert {h.text for h in store.search([0, 1, 0], k=5, owner="alice")} == {"shared note"}
+
+
+def test_the_vector_cache_keeps_a_bounded_number_of_owners(store, monkeypatch):
+    import app.knowledge.store as store_module
+
+    monkeypatch.setattr(store_module, "MAX_CACHED_OWNERS", 1)
+    store.search([1, 0, 0], k=1, owner="alice")
+    store.search([1, 0, 0], k=1, owner="bob")
+    assert list(store._cache) == ["", "bob"]  # alice, the least recent, was dropped; the shared notes stay
+    assert store.search([1, 0.1, 0], k=1, owner="alice")[0].text == "alice's lecture"  # reloaded when needed

@@ -3,12 +3,13 @@ import random
 import fakeredis
 import httpx
 import pytest
+from redis import BlockingConnectionPool
 from starlette.requests import Request
 
 import app.api.ratelimit as ratelimit
 import app.main as main
 from app.api.ratelimit import (Limit, RateLimiter, RedisOutage, RedisRateLimiter, build_rate_limiters,
-                               client_key)
+                               client_key, redis_client)
 from app.config import get_settings
 from app.intelligence.agent import AgentToken
 
@@ -298,3 +299,15 @@ async def test_every_visitor_shares_one_daily_budget_of_model_calls(calls_budget
 
     assert _events(third) == ["token", "token", "error"]
     assert "8 model calls for everyone a day" in third.text
+
+
+def test_keys_in_the_shared_redis_carry_the_app_prefix():
+    server, clock = fakeredis.FakeServer(), Clock()
+    _in_redis(RateLimiter("messages", [Limit(5, 60, "a minute")]), server, clock).hit("visitor")
+    keys = [k.decode() for k in fakeredis.FakeRedis(server=server).keys("*")]
+    assert keys == ["student-assistant:ratelimit:messages:visitor"]
+
+
+def test_the_client_caps_its_connections():
+    pool = redis_client("redis://localhost:6379/0").connection_pool
+    assert isinstance(pool, BlockingConnectionPool) and pool.max_connections == 10

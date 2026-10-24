@@ -6,7 +6,10 @@ services:
     name: ai-student-assistant
     runtime: python
     plan: free
-    buildCommand: pip install -r requirements.txt
+    # Index data/notes during the build, so each start (after every sleep, on the
+    # free plan) finds the shared notes already embedded instead of calling
+    # Gemini first. A failure there mustn't fail the deploy: startup indexes them.
+    buildCommand: pip install -r requirements.txt && (python -m scripts.ingest || echo "notes not indexed during the build; startup will index them")
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /health
     envVars:

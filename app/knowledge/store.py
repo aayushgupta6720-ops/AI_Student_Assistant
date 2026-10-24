@@ -4,16 +4,23 @@ pgvector client and nothing else in the app changes.
 
 Every chunk has an owner: "" for the shared notes in data/notes, or the
 session id that uploaded it. A search sees the shared notes plus the
-searching session's own uploads, never another session's."""
+searching session's own uploads, never another session's, and only those are
+scored: the vectors are cached per owner, so a search costs the same however
+many other sessions have uploaded notes."""
 
 import sqlite3
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
 SHARED = ""
+# Owners whose vectors stay cached, besides the shared notes. Private notes are
+# capped across every session (Settings.private_chunk_limit), so this bounds the
+# number of cache entries rather than their total size.
+MAX_CACHED_OWNERS = 64
 # Bumped when the table layout changes. The store only holds derived data
 # (re-ingestable from data/notes), so an older layout is dropped rather than
 # migrated, and startup re-ingests the now-empty store.
@@ -65,7 +72,7 @@ class VectorStore:
         )
         self.keyword_search_enabled = self._create_keyword_index()
         self._conn.commit()
-        self._cache: tuple[np.ndarray, list[StoredChunk], list[str]] | None = None
+        self._cache: OrderedDict[str, tuple[np.ndarray, list[StoredChunk]]] = OrderedDict()
 
     def _create_keyword_index(self) -> bool:
         """A full-text index of the chunks, kept in step with them by triggers,
@@ -112,7 +119,7 @@ class VectorStore:
                     for i, (text, vec) in enumerate(zip(texts, embeddings))
                 ],
             )
-        self._cache = None
+        self._forget(owner)
 
     def is_current(
         self, doc_id: str, texts: list[str], embedded_with: str, owner: str | None = None, source: str | None = None
@@ -149,7 +156,7 @@ class VectorStore:
                 "DELETE FROM chunks WHERE owner = ? AND doc_id = ?", (owner or SHARED, doc_id)
             )
             self._conn.execute("DELETE FROM docs WHERE owner = ? AND doc_id = ?", (owner or SHARED, doc_id))
-        self._cache = None
+        self._forget(owner or SHARED)
         return cur.rowcount > 0
 
     def delete_owner(self, owner: str) -> int:
@@ -159,7 +166,7 @@ class VectorStore:
         with self._conn:
             cur = self._conn.execute("DELETE FROM chunks WHERE owner = ?", (owner,))
             self._conn.execute("DELETE FROM docs WHERE owner = ?", (owner,))
-        self._cache = None
+        self._forget(owner)
         return cur.rowcount
 
     def purge_uploads(self, older_than_s: float) -> int:
@@ -172,7 +179,7 @@ class VectorStore:
             )
             self._drop_texts_without_chunks()
         if cur.rowcount:  # runs before every search, so keep the cache when nothing expired
-            self._cache = None
+            self._forget_private()
         return cur.rowcount
 
     def first_line(self, doc_id: str, owner: str | None = None) -> str | None:
@@ -211,7 +218,7 @@ class VectorStore:
             )
             self._drop_texts_without_chunks()
         if cur.rowcount:
-            self._cache = None
+            self._forget_private()
         return cur.rowcount
 
     def private_count(self) -> int:
@@ -222,7 +229,7 @@ class VectorStore:
         with self._conn:
             self._conn.execute("DELETE FROM chunks")
             self._conn.execute("DELETE FROM docs")
-        self._cache = None
+        self._cache.clear()
 
     def _drop_texts_without_chunks(self) -> None:
         """Delete the text of any doc whose chunks are gone, so an expired
@@ -233,21 +240,37 @@ class VectorStore:
                )"""
         )
 
-    def _matrix(self) -> tuple[np.ndarray, list[StoredChunk], list[str]]:
-        if self._cache is None:
+    def _forget(self, owner: str) -> None:
+        self._cache.pop(owner, None)
+
+    def _forget_private(self) -> None:
+        shared = self._cache.get(SHARED)
+        self._cache.clear()
+        if shared is not None:
+            self._cache[SHARED] = shared
+
+    def _matrix(self, owner: str) -> tuple[np.ndarray, list[StoredChunk]]:
+        """One owner's chunks and their unit-length vectors, cached until that
+        owner's notes change. The least recently searched owner is dropped
+        first once more than MAX_CACHED_OWNERS are cached."""
+        cached = self._cache.get(owner)
+        if cached is None:
             rows = self._conn.execute(
-                "SELECT owner, doc_id, chunk_index, text, embedding FROM chunks"
+                "SELECT doc_id, chunk_index, text, embedding FROM chunks WHERE owner = ?", (owner,)
             ).fetchall()
-            owners = [o for o, *_ in rows]
-            chunks = [StoredChunk(d, i, t) for _, d, i, t, _ in rows]
+            chunks = [StoredChunk(d, i, t) for d, i, t, _ in rows]
             if rows:
                 matrix = np.stack([np.frombuffer(e, dtype=np.float32) for *_, e in rows])
                 norms = np.linalg.norm(matrix, axis=1, keepdims=True)
                 matrix = matrix / np.where(norms == 0, 1, norms)
             else:
                 matrix = np.zeros((0, 0), dtype=np.float32)
-            self._cache = (matrix, chunks, owners)
-        return self._cache
+            cached = self._cache[owner] = (matrix, chunks)
+            private = [o for o in self._cache if o != SHARED]
+            for stale in private[: max(0, len(private) - MAX_CACHED_OWNERS)]:
+                del self._cache[stale]
+        self._cache.move_to_end(owner)
+        return cached
 
     def keyword_search(
         self, terms: list[str], query_vec: list[float], owner: str | None = None, limit: int = 2, max_matches: int = 3
@@ -281,14 +304,18 @@ class VectorStore:
 
     def search(self, query_vec: list[float], k: int, owner: str | None = None) -> list[StoredChunk]:
         """Top-k chunks among the shared notes and `owner`'s uploads."""
-        matrix, chunks, owners = self._matrix()
-        visible = np.array([o == SHARED or o == owner for o in owners], dtype=bool)
-        if not visible.any():
-            return []
         q = np.asarray(query_vec, dtype=np.float32)
         q = q / (np.linalg.norm(q) or 1)
-        scores = np.where(visible, matrix @ q, -np.inf)
-        top = np.argsort(-scores)[: min(k, int(visible.sum()))]
+        scores, chunks = [], []
+        for who in dict.fromkeys((SHARED, owner or SHARED)):  # the shared notes once when there's no owner
+            matrix, owned = self._matrix(who)
+            if owned:
+                scores.append(matrix @ q)
+                chunks += owned
+        if not chunks:
+            return []
+        scores = np.concatenate(scores)
+        top = np.argsort(-scores)[:k]
         return [
             StoredChunk(chunks[i].doc_id, chunks[i].chunk_index, chunks[i].text, float(scores[i]))
             for i in top

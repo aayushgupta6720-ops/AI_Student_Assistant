@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from fastapi import Depends, HTTPException, Request
-from redis import Redis
+from redis import BlockingConnectionPool, Redis
 from redis.exceptions import RedisError
 
 from app.config import Settings, get_settings
@@ -172,7 +172,7 @@ class RedisRateLimiter:
         for limit in self.limits:
             args += [limit.count, limit.window_s]
         try:
-            refused, wait = self._script(keys=[f"ratelimit:{self.what}:{key}"], args=args)
+            refused, wait = self._script(keys=[f"{KEY_PREFIX}ratelimit:{self.what}:{key}"], args=args)
         except RedisError as exc:
             self._outage.failed(exc)
             return self._fallback.hit(key, cost)
@@ -182,8 +182,19 @@ class RedisRateLimiter:
         return self.limits[int(refused) - 1], float(wait)
 
 
+# The Render Key Value instance is shared with my other apps, so every key this
+# app writes starts with this, and none can collide with theirs.
+KEY_PREFIX = "student-assistant:"
+
+
 def redis_client(url: str) -> Redis:
-    return Redis.from_url(url, socket_timeout=0.5, socket_connect_timeout=0.5)
+    """At most 10 connections, since the free instance allows 50 across every
+    app sharing it; a request that finds all 10 busy waits 0.5 s for one, then
+    counts in memory like any other Redis failure."""
+    pool = BlockingConnectionPool.from_url(
+        url, max_connections=10, timeout=0.5, socket_timeout=0.5, socket_connect_timeout=0.5
+    )
+    return Redis(connection_pool=pool)
 
 
 def build_rate_limiters(

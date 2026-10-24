@@ -180,7 +180,7 @@ python -m scripts.eval_answers
 
 ## Deployment
 
-The live demo runs on Render's free plan. `render.yaml` defines the service as a Blueprint for deploying your own copy (the live demo itself was created in the dashboard, so it doesn't read the file). In the Render dashboard, choose **New → Blueprint**, select this repository through your connected GitHub account, and enter your `GEMINI_API_KEY` when prompted. Render wipes the disk on every deploy, so the app rebuilds the index on startup. The [engineering notes](docs/ENGINEERING_NOTES.md#deploying-to-render) cover the rest, including the proxy header the rate limits depend on.
+The live demo runs on Render's free plan. `render.yaml` defines the service as a Blueprint for deploying your own copy (the live demo itself was created in the dashboard, so it doesn't read the file). In the Render dashboard, choose **New → Blueprint**, select this repository through your connected GitHub account, and enter your `GEMINI_API_KEY` when prompted. Render wipes the disk on every deploy, so the build command indexes the shared notes, and startup re-indexes any that changed. The [engineering notes](docs/ENGINEERING_NOTES.md#deploying-to-render) cover the rest, including the proxy header the rate limits depend on.
 
 ## Engineering challenges
 
