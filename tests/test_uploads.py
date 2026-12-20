@@ -28,6 +28,7 @@ from app.knowledge.uploads import (
     ingest_upload,
 )
 from app.tools.builtin import build_registry
+from tests.app_state import set_state
 from tests.fake_provider import FakeProvider, text_turn, tool_turn
 
 
@@ -284,7 +285,7 @@ async def visitors(store, monkeypatch):
     state = {"store": store, "provider": FakeProvider(turns=[]), "memory": SessionStore(),
              "rate_limiters": build_rate_limiters(get_settings())}
     for name, value in state.items():
-        monkeypatch.setattr(main.app.state, name, value, raising=False)
+        set_state(monkeypatch, name, value)
     clients: dict[str, httpx.AsyncClient] = {}
 
     def visitor(name: str) -> httpx.AsyncClient:
@@ -360,7 +361,7 @@ async def test_uploads_count_their_chunks_against_a_daily_budget(visitors, monke
     # budget is per visitor (IP), so a fresh session doesn't reset it.
     settings = get_settings()
     monkeypatch.setattr(settings, "upload_chunk_limit_per_day", 3)
-    monkeypatch.setattr(main.app.state, "rate_limiters", build_rate_limiters(settings))
+    set_state(monkeypatch, "rate_limiters", build_rate_limiters(settings))
 
     assert (await _upload(visitors("first tab"), "big.md", TWO_CHUNKS)).json() == {"doc_id": "big", "chunks": 2}
     fresh = visitors("new session, same visitor")
@@ -399,14 +400,13 @@ async def test_notes_saved_from_chat_count_against_the_daily_chunk_budget(visito
     # server-wide private-chunk cap and lock everyone's uploads out.
     settings = get_settings()
     monkeypatch.setattr(settings, "upload_chunk_limit_per_day", 3)
-    monkeypatch.setattr(main.app.state, "rate_limiters", build_rate_limiters(settings))
+    set_state(monkeypatch, "rate_limiters", build_rate_limiters(settings))
     essay = TWO_CHUNKS.decode()
     provider = FakeProvider([
         tool_turn("save_note", {"title": "Essay", "content": essay}), text_turn("Saved."),
         tool_turn("save_note", {"title": "Essay two", "content": essay}), text_turn("Couldn't save it."),
     ])
-    monkeypatch.setattr(main.app.state, "agent", Agent(provider, build_registry(provider, store), SessionStore()),
-                        raising=False)
+    set_state(monkeypatch, "agent", Agent(provider, build_registry(provider, store), SessionStore()))
 
     async def saved(session):
         r = await visitors(session).post("/chat", json={"message": "save my essay"})
@@ -513,7 +513,7 @@ async def test_scanned_pdfs_have_their_own_daily_limit(api, monkeypatch):
     # Each one is a chat-model request from the quota every visitor's chats share.
     settings = get_settings()
     monkeypatch.setattr(settings, "transcribe_limit_per_day", 1)
-    monkeypatch.setattr(main.app.state, "rate_limiters", build_rate_limiters(settings))
+    set_state(monkeypatch, "rate_limiters", build_rate_limiters(settings))
     main.app.state.provider.transcription = "Scanned notes."
 
     first = await _upload(api, "scan1.pdf", _scan())

@@ -7,6 +7,7 @@ from app.inference.provider import QuotaExceededError
 from app.knowledge.ingest import ingest_dir, ingest_file
 from app.knowledge.store import VectorStore
 from app.knowledge.uploads import UPLOAD_TTL_S
+from tests.app_state import set_state
 from tests.fake_provider import FakeProvider
 
 
@@ -129,7 +130,7 @@ async def test_reingest_during_a_quota_outage_is_a_503_with_a_reason(tmp_path, s
     monkeypatch.setattr(get_settings(), "notes_dir", notes)
     for name, value in {"store": store, "provider": QuotaProvider(turns=[]),
                         "rate_limiters": build_rate_limiters(get_settings())}.items():
-        monkeypatch.setattr(main.app.state, name, value, raising=False)
+        set_state(monkeypatch, name, value)
 
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
         r = await client.post("/ingest")

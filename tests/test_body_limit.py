@@ -6,6 +6,7 @@ from app.config import get_settings
 from app.intelligence.memory import SessionStore
 from app.knowledge.store import VectorStore
 from app.knowledge.uploads import MAX_UPLOAD_BYTES
+from tests.app_state import set_state
 from tests.fake_provider import FakeProvider
 
 
@@ -19,7 +20,7 @@ async def _post(monkeypatch, tmp_path, path, **kwargs):
     state = {"agent": NeverCalledAgent(), "store": VectorStore(tmp_path / "s.sqlite"), "provider": FakeProvider([]),
              "memory": SessionStore(), "rate_limiters": build_rate_limiters(get_settings())}
     for name, value in state.items():
-        monkeypatch.setattr(main.app.state, name, value, raising=False)
+        set_state(monkeypatch, name, value)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
         return await client.post(path, **kwargs)
 

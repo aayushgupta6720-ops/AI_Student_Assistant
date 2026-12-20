@@ -12,6 +12,7 @@ from app.api.ratelimit import (Limit, RateLimiter, RedisOutage, RedisRateLimiter
                                client_key, redis_client)
 from app.config import get_settings
 from app.intelligence.agent import AgentToken
+from tests.app_state import set_state
 
 
 class Clock:
@@ -203,8 +204,8 @@ def agent(monkeypatch):
     monkeypatch.setattr(settings, "client_ip_header", "CF-Connecting-IP")
     monkeypatch.setattr(settings, "chat_limit_per_minute", 2)
     agent = CountingAgent()
-    monkeypatch.setattr(main.app.state, "agent", agent, raising=False)
-    monkeypatch.setattr(main.app.state, "rate_limiters", build_rate_limiters(settings), raising=False)
+    set_state(monkeypatch, "agent", agent)
+    set_state(monkeypatch, "rate_limiters", build_rate_limiters(settings))
     return agent
 
 
@@ -276,8 +277,8 @@ def calls_budget(monkeypatch):
     monkeypatch.setattr(settings, "chat_model_calls_per_day", 5)
     monkeypatch.setattr(settings, "chat_model_calls_per_day_all", 8)
     agent = ToolLoopAgent(calls=3)  # a message that searches, reads and answers
-    monkeypatch.setattr(main.app.state, "agent", agent, raising=False)
-    monkeypatch.setattr(main.app.state, "rate_limiters", build_rate_limiters(settings), raising=False)
+    set_state(monkeypatch, "agent", agent)
+    set_state(monkeypatch, "rate_limiters", build_rate_limiters(settings))
     return agent
 
 

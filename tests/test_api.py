@@ -11,6 +11,7 @@ from app.inference.provider import ModelOverloadedError, ModelTimeoutError, Quot
 from app.intelligence.agent import AgentDone
 from app.knowledge.store import VectorStore
 from app.observability import CallTrace, StepRecord
+from tests.app_state import set_state
 
 
 class QuotaAgent:
@@ -25,9 +26,9 @@ class QuotaAgent:
 async def _chat_events(monkeypatch, agent) -> list[tuple[str, dict]]:
     store = VectorStore(":memory:")
     store.upsert_doc("reading-list", ["# Reading list"], [[1.0, 0.0]])  # a shared note
-    monkeypatch.setattr(main.app.state, "store", store, raising=False)
-    monkeypatch.setattr(main.app.state, "agent", agent, raising=False)
-    monkeypatch.setattr(main.app.state, "rate_limiters", build_rate_limiters(get_settings()), raising=False)
+    set_state(monkeypatch, "store", store)
+    set_state(monkeypatch, "agent", agent)
+    set_state(monkeypatch, "rate_limiters", build_rate_limiters(get_settings()))
     transport = httpx.ASGITransport(app=main.app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         response = await client.post("/chat", json={"message": "hi"})
